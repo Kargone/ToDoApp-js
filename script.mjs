@@ -102,7 +102,7 @@ let projects = [];
 // Import the functions you need from the SDKs you need
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
 import { getDatabase, ref, set, get, push, update, onValue } from 'https://www.gstatic.com/firebasejs/12.15.0/firebase-database.js';
-import { showsInDateTab, resolveTheme, isOverdue, formatTimeCell, shouldOpenSheetOnKey, itemDate, itemTime, toIsoDate, parseClockInput } from './view-logic.mjs';
+import { showsInDateTab, resolveTheme, isOverdue, formatTimeCell, shouldOpenSheetOnKey, itemDate, itemTime, toIsoDate, parseClockInput, firstMatchOnOrAfter } from './view-logic.mjs';
 import { icon } from './icons.mjs';
 import { getChildProjects, getDescendantIds, flattenProjects, hasDate, isHiddenFromDateTabs, compareOrder, placeId, moveProjectTo } from './project-logic.mjs';
 import { SCHEMA_VERSION, toStored, stableStringify, fromStored, fingerprint, diffCollection, migrateCollection, selectArchivable, buildArchiveUpdates } from './sync-logic.mjs';
@@ -1699,6 +1699,7 @@ function getRowMenuItems(task, anchor) {
                     renderTasks();
                 },
             },
+            ...(hasDate(task) ? [{ label: 'Pause until…', icon: 'pause', onSelect: () => pauseRepeatUntil(task, anchor) }] : []),
             'sep',
             deleteItem,
         ];
@@ -1790,15 +1791,22 @@ function editReminder(task, kind) {
     setReminder(task, kind, parsed);
 }
 
-// "Pick a date…" postpone: open the browser's date picker beside the row's menu button and move the
-// item to the chosen day. Falls back to a prompt where showPicker() is unavailable.
+// "Pick a date…" postpone: move the item to the chosen day.
 function pickPostponeDate(task, anchor) {
     const today = getTodayIso();
     const current = itemDate(task) || today;
+    pickDate(anchor, { min: today, value: current < today ? today : current, promptLabel: 'Move to date' }, (value) => {
+        if (value !== current) moveTaskToDate(task.id, value);
+    });
+}
+
+// Open the browser's date picker beside the row's menu button and hand the chosen day (never before
+// min) to onPick. Falls back to a prompt where showPicker() is unavailable.
+function pickDate(anchor, { min, value, promptLabel }, onPick) {
     const input = document.createElement('input');
     input.type = 'date';
-    input.min = today;
-    input.value = current < today ? today : current;
+    input.min = min;
+    input.value = value;
     input.className = 'date-pick-proxy';
     const rect = anchor.getBoundingClientRect();
     input.style.left = `${rect.left}px`;
@@ -1809,9 +1817,9 @@ function pickPostponeDate(task, anchor) {
     const finish = () => {
         if (done) return;
         done = true;
-        const value = input.value;
+        const picked = input.value;
         input.remove();
-        if (value && value >= today && value !== current) moveTaskToDate(task.id, value);
+        if (picked && picked >= min) onPick(picked);
     };
     input.addEventListener('change', finish);
     // Dismissing the picker fires "cancel" (or nothing, in older browsers): tidy up either way.
@@ -1823,19 +1831,42 @@ function pickPostponeDate(task, anchor) {
     } catch {
         input.remove();
         done = true;
-        const typed = window.prompt('Move to date (YYYY-MM-DD, today or later)', current < today ? today : current);
+        const minLabel = min === getTodayIso() ? 'today or later' : `${min} or later`;
+        const typed = window.prompt(`${promptLabel} (YYYY-MM-DD, ${minLabel})`, value);
         if (typed === null) return;
         const trimmed = typed.trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed) || Number.isNaN(new Date(`${trimmed}T00:00:00`).getTime())) {
             window.alert('Enter the date as YYYY-MM-DD, e.g. 2026-12-25.');
             return;
         }
-        if (trimmed < today) {
-            window.alert('Pick today or a later date.');
+        if (trimmed < min) {
+            window.alert(`Pick ${minLabel}.`);
             return;
         }
-        if (trimmed !== current) moveTaskToDate(task.id, trimmed);
+        onPick(trimmed);
     }
+}
+
+// "Pause until…" on the Repeating tab: jump the task's next date to the first day on or after the
+// chosen one that its rule lands on, counted from the current date so the rhythm is kept. Nothing
+// new is stored, so the Android app (which syncs the same record) sees the pause too.
+function pauseRepeatUntil(task, anchor) {
+    const tomorrow = addInterval(getTodayIso(), 1, 'day');
+    const current = itemDate(task);
+    pickDate(anchor, { min: tomorrow, value: current > tomorrow ? current : tomorrow, promptLabel: 'Pause until' }, (resumeIso) => {
+        const rule = task.repeatRule;
+        if (!rule || !current) return;
+        if (current >= resumeIso) {
+            window.alert(`This task isn't due again until ${formatDueLabel(task)}, already on or after that date.`);
+            return;
+        }
+        const next = firstMatchOnOrAfter(resumeIso, (iso) => matchesRepeatRule(task, iso, rule, current), rule.stopDate);
+        if (!next) {
+            window.alert(`This task stops repeating on ${rule.stopDate}, before it would come back. Change the stop date first.`);
+            return;
+        }
+        moveTaskToDate(task.id, next);
+    });
 }
 
 function escapeHtml(value) {

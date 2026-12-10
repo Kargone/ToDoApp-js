@@ -55,6 +55,20 @@ export function formatTimeCell(item, now) {
     return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }).toUpperCase();
 }
 
+// First day on or after fromIso for which matches(iso) is true, or null if stopIso (inclusive
+// limit, optional) comes first. Steps in local days; gives up after ~50 years.
+export function firstMatchOnOrAfter(fromIso, matches, stopIso = '') {
+    const [year, month, day] = fromIso.split('-').map(Number);
+    const candidate = new Date(year, month - 1, day);
+    for (let i = 0; i < 366 * 50; i += 1) {
+        const iso = toIsoDate(candidate);
+        if (stopIso && iso > stopIso) return null;
+        if (matches(iso)) return iso;
+        candidate.setDate(candidate.getDate() + 1);
+    }
+    return null;
+}
+
 export function showsInDateTab(item, todayIso) {
     if (!item.completed) return true;
     return item.completedOn === todayIso && !item.dismissed;

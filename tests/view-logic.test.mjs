@@ -8,7 +8,19 @@ import {
     resolveTheme,
     shouldOpenSheetOnKey,
     parseClockInput,
+    firstMatchOnOrAfter,
 } from '../view-logic.mjs';
+
+test('firstMatchOnOrAfter finds the first matching day, respecting the stop date', () => {
+    const mondays = (iso) => new Date(`${iso}T00:00:00`).getDay() === 1;
+    assert.equal(firstMatchOnOrAfter('2026-12-09', mondays), '2026-12-14');
+    assert.equal(firstMatchOnOrAfter('2026-12-14', mondays), '2026-12-14');
+    // Crosses a month and year boundary.
+    assert.equal(firstMatchOnOrAfter('2026-12-29', mondays), '2027-01-04');
+    assert.equal(firstMatchOnOrAfter('2026-12-09', mondays, '2026-12-13'), null);
+    assert.equal(firstMatchOnOrAfter('2026-12-09', mondays, '2026-12-14'), '2026-12-14');
+    assert.equal(firstMatchOnOrAfter('2026-12-09', () => false), null);
+});
 
 // Tue Oct 20 2026, 14:00 local
 const now = new Date(2026, 9, 20, 14, 0);
