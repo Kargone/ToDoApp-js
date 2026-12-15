@@ -102,7 +102,7 @@ let projects = [];
 // Import the functions you need from the SDKs you need
 import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
 import { getDatabase, ref, set, get, push, update, onValue } from 'https://www.gstatic.com/firebasejs/12.15.0/firebase-database.js';
-import { showsInDateTab, resolveTheme, isOverdue, formatTimeCell, shouldOpenSheetOnKey, itemDate, itemTime, toIsoDate, parseClockInput, firstMatchOnOrAfter } from './view-logic.mjs';
+import { showsInDateTab, resolveTheme, isOverdue, formatTimeCell, shouldOpenSheetOnKey, itemDate, itemTime, toIsoDate, parseClockInput, firstMatchOnOrAfter, daysBetween, weeksBetween, hasRepeatDays } from './view-logic.mjs';
 import { icon } from './icons.mjs';
 import { getChildProjects, getDescendantIds, flattenProjects, hasDate, isHiddenFromDateTabs, compareOrder, placeId, moveProjectTo } from './project-logic.mjs';
 import { SCHEMA_VERSION, toStored, stableStringify, fromStored, fingerprint, diffCollection, migrateCollection, selectArchivable, buildArchiveUpdates } from './sync-logic.mjs';
@@ -165,13 +165,6 @@ function getDayDifference(dateIso) {
     const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     const date = new Date(`${dateIso}T00:00:00`);
     const diffMs = date - today;
-    return Math.floor(diffMs / (1000 * 60 * 60 * 24));
-}
-
-function daysBetween(startIso, endIso) {
-    const start = new Date(`${startIso}T00:00:00`);
-    const end = new Date(`${endIso}T00:00:00`);
-    const diffMs = end - start;
     return Math.floor(diffMs / (1000 * 60 * 60 * 24));
 }
 
@@ -450,8 +443,7 @@ function matchesRepeatRule(item, dateIso, rule, anchorIso) {
             if (!rule.daysOfWeek?.length) return false;
             const weekday = date.getDay();
             if (!rule.daysOfWeek.includes(weekday)) return false;
-            const weeks = Math.floor(diffDays / 7);
-            return weeks % rule.interval === 0;
+            return weeksBetween(anchorIso, dateIso) % rule.interval === 0;
         }
         case 'month': {
             if (monthsBetween(anchorIso, dateIso) % rule.interval !== 0) return false;
@@ -597,7 +589,7 @@ function createRepeatEditor(task) {
         const stopValue = stopField.querySelector('.edit-repeat-stop').value;
         const revealTimeValue = timeField.querySelector('.edit-repeat-time').value;
         const weekDays = Array.from(weekdayField.querySelectorAll('.weekday-pill.selected')).map((button) => Number(button.dataset.day));
-        task.repeatRule = {
+        const editedRule = {
             interval: intervalValue,
             unit: unitValue,
             stopDate: stopValue || '',
@@ -608,6 +600,11 @@ function createRepeatEditor(task) {
             monthWeeks: task.repeatRule.monthWeeks || [task.repeatRule.monthWeek || 1],
             monthWeekdays: task.repeatRule.monthWeekdays || [task.repeatRule.monthWeekday || 0],
         };
+        if (!hasRepeatDays(editedRule)) {
+            alert(NO_REPEAT_DAYS_MESSAGE);
+            return;
+        }
+        task.repeatRule = editedRule;
 
         const alarmValue = alarmField.querySelector('.edit-repeat-alarm').value;
         if (alarmValue) task.alarmTime = alarmValue;
@@ -701,16 +698,19 @@ function getRepeatOccurrences(task, startIso, endIso) {
     return occurrences;
 }
 
+// First date on or after startIso that the rule lands on, or null if it stops first or never lands.
+// A weekly rule starts on its next chosen day, even in the following week.
 function getNextValidStartDate(startIso, rule, item) {
-    const anchorIso = startIso;
-    let candidate = new Date(`${startIso}T00:00:00`);
-    while (true) {
-        const iso = candidate.toISOString().slice(0, 10);
-        if (matchesRepeatRule(item, iso, rule, anchorIso)) {
-            return iso;
-        }
-        candidate.setDate(candidate.getDate() + 1);
-    }
+    if (!hasRepeatDays(rule)) return null;
+    const firstRule = rule.unit === 'week' ? { ...rule, interval: 1 } : rule;
+    return firstMatchOnOrAfter(startIso, (iso) => matchesRepeatRule(item, iso, firstRule, startIso), rule.stopDate);
+}
+
+const NO_REPEAT_DAYS_MESSAGE = 'Pick at least one day for this to repeat on.';
+
+function alertNoRepeatDate(rule) {
+    const stopsFirst = hasRepeatDays(rule) && rule.stopDate;
+    alert(stopsFirst ? 'This repeat stops before its first date. Pick a later stop date.' : NO_REPEAT_DAYS_MESSAGE);
 }
 
 function getItemsForTab() {
@@ -1993,6 +1993,10 @@ function addTask(text) {
         let startDate = startDateInput.value || getTodayIso();
         startDate = normalizeDate(startDate); // Ensure the start date is in the correct format.
         startDate = repeatRule ? getNextValidStartDate(startDate, repeatRule, item) : startDate; // Adjust to the next valid date if necessary.
+        if (!startDate) {
+            alertNoRepeatDate(repeatRule);
+            return null;
+        }
         startDateInput.value = startDate; // Update the input field to reflect the actual start date being used.
 
         item.startDate = startDate;
@@ -2008,6 +2012,10 @@ function addTask(text) {
         let startDate = noDue ? getTodayIso() : dueDateInput.value || getTodayIso();
         startDate = normalizeDate(startDate); // Ensure the start date is in the correct format.
         startDate = repeatRule ? getNextValidStartDate(startDate, repeatRule, item) : startDate; // Adjust to the next valid date if necessary.
+        if (!startDate) {
+            alertNoRepeatDate(repeatRule);
+            return null;
+        }
         dueDateInput.value = startDate; // Update the input field to reflect the actual start date being used.
 
         item.noDue = noDue;
@@ -2206,40 +2214,34 @@ function getNextRepeatOccurrence(task) {
 
     const rule = task.repeatRule;
     const anchorIso = task.type === 'event' ? task.startDate : task.dueDate;
-    const anchorDate = new Date(`${anchorIso}T00:00:00`);
-    const candidate = new Date(anchorDate);
+    // The anchor itself always counts as done, so look strictly after it.
+    const iso = firstMatchOnOrAfter(anchorIso, (day) => day !== anchorIso && matchesRepeatRule(task, day, rule, anchorIso), rule.stopDate);
+    if (!iso) return null;
 
-    while (true) {
-        candidate.setDate(candidate.getDate() + 1);
-        const iso = candidate.toISOString().slice(0, 10);
-        if (rule.stopDate && iso > rule.stopDate) return null;
-        if (matchesRepeatRule(task, iso, rule, anchorIso)) {
-            if (task.type === 'event') {
-                return {
-                    id: createTaskId(),
-                    type: 'event',
-                    text: task.text,
-                    startDate: iso,
-                    startTime: task.startTime,
-                    endTime: task.endTime,
-                    completed: false,
-                    repeatRule: { ...rule },
-                };
-            }
-
-            return {
-                id: createTaskId(),
-                type: 'task',
-                text: task.text,
-                dueDate: iso,
-                dueTime: task.dueTime || '',
-                noDue: false,
-                section: 'today',
-                completed: false,
-                repeatRule: { ...rule },
-            };
-        }
+    if (task.type === 'event') {
+        return {
+            id: createTaskId(),
+            type: 'event',
+            text: task.text,
+            startDate: iso,
+            startTime: task.startTime,
+            endTime: task.endTime,
+            completed: false,
+            repeatRule: { ...rule },
+        };
     }
+
+    return {
+        id: createTaskId(),
+        type: 'task',
+        text: task.text,
+        dueDate: iso,
+        dueTime: task.dueTime || '',
+        noDue: false,
+        section: 'today',
+        completed: false,
+        repeatRule: { ...rule },
+    };
 }
 
 function setActiveTab(tabName) {

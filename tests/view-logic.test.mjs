@@ -9,6 +9,9 @@ import {
     shouldOpenSheetOnKey,
     parseClockInput,
     firstMatchOnOrAfter,
+    daysBetween,
+    weeksBetween,
+    hasRepeatDays,
 } from '../view-logic.mjs';
 
 test('firstMatchOnOrAfter finds the first matching day, respecting the stop date', () => {
@@ -20,6 +23,31 @@ test('firstMatchOnOrAfter finds the first matching day, respecting the stop date
     assert.equal(firstMatchOnOrAfter('2026-12-09', mondays, '2026-12-13'), null);
     assert.equal(firstMatchOnOrAfter('2026-12-09', mondays, '2026-12-14'), '2026-12-14');
     assert.equal(firstMatchOnOrAfter('2026-12-09', () => false), null);
+});
+
+test('daysBetween is not thrown off by daylight saving', () => {
+    assert.equal(daysBetween('2027-03-02', '2027-03-16'), 14); // clocks go forward 03-14
+    assert.equal(daysBetween('2026-10-27', '2026-11-10'), 14); // clocks go back 11-01
+    assert.equal(daysBetween('2026-12-14', '2026-12-13'), -1);
+});
+
+test('weeksBetween counts Sunday-to-Saturday calendar weeks', () => {
+    assert.equal(weeksBetween('2026-12-14', '2026-12-16'), 0); // Mon, Wed
+    assert.equal(weeksBetween('2026-12-16', '2026-12-21'), 1); // Wed, next Mon
+    assert.equal(weeksBetween('2026-12-16', '2026-12-28'), 2);
+    assert.equal(weeksBetween('2026-12-13', '2026-12-19'), 0); // Sun, Sat
+    assert.equal(weeksBetween('2026-12-19', '2026-12-20'), 1); // Sat, Sun
+    assert.equal(weeksBetween('2027-03-02', '2027-03-16'), 2); // across daylight saving
+});
+
+test('hasRepeatDays', () => {
+    assert.equal(hasRepeatDays({ unit: 'day' }), true);
+    assert.equal(hasRepeatDays({ unit: 'week', daysOfWeek: [2] }), true);
+    assert.equal(hasRepeatDays({ unit: 'week', daysOfWeek: [] }), false);
+    assert.equal(hasRepeatDays({ unit: 'week' }), false); // Firebase drops empty lists
+    assert.equal(hasRepeatDays({ unit: 'month', monthPattern: 'days', daysOfMonth: [] }), false);
+    assert.equal(hasRepeatDays({ unit: 'month', monthPattern: 'weekday', monthWeeks: [1], monthWeekdays: [] }), false);
+    assert.equal(hasRepeatDays({ unit: 'month', monthPattern: 'weekday' }), true);
 });
 
 // Tue Oct 20 2026, 14:00 local

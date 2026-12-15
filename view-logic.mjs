@@ -69,6 +69,28 @@ export function firstMatchOnOrAfter(fromIso, matches, stopIso = '') {
     return null;
 }
 
+// Whole days between two ISO dates. Counted in UTC, where every day is 24 hours, so a
+// daylight-saving change in between can't drop a day.
+export function daysBetween(startIso, endIso) {
+    return Math.round((Date.parse(`${endIso}T00:00:00Z`) - Date.parse(`${startIso}T00:00:00Z`)) / 86400000);
+}
+
+// Calendar weeks (Sunday to Saturday) between two ISO dates: 0 when they share a week. Repeat rules
+// use this rather than 7-day blocks because their anchor moves with every completion.
+export function weeksBetween(startIso, endIso) {
+    const weekday = (iso) => new Date(`${iso}T00:00:00Z`).getUTCDay();
+    return (daysBetween(startIso, endIso) + weekday(startIso) - weekday(endIso)) / 7;
+}
+
+// False when a repeat rule needs chosen days and has none, so it would never land on a date.
+export function hasRepeatDays(rule) {
+    if (rule.unit === 'week') return Boolean(rule.daysOfWeek?.length);
+    if (rule.unit !== 'month') return true;
+    // Missing week-of-month lists fall back to the first Sunday; only an empty one can't match.
+    if (rule.monthPattern === 'weekday') return rule.monthWeeks?.length !== 0 && rule.monthWeekdays?.length !== 0;
+    return Boolean(rule.daysOfMonth?.length);
+}
+
 export function showsInDateTab(item, todayIso) {
     if (!item.completed) return true;
     return item.completedOn === todayIso && !item.dismissed;
